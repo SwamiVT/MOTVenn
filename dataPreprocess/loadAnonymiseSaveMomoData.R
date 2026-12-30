@@ -1,0 +1,520 @@
+#expecting current working directory to be top level of this git-indexed project, and this file to be in top level - dataPreprocess/
+#Gets behavioral data and combines with eyetracking result and anonymises 
+rm(list = ls()) #Clear workspace so that any code executed before won't contaminate this run
+library(dplyr)
+library(stringr)
+library(tidyr); library(readr)
+library(ggplot2)
+
+expFoldersPrefix= file.path("..","..","..","..","..",
+   "Supervision_rec_ltrs_recommendations_referee","SupervisionAndRecLtrs","honours",
+   "2024honoursSupervisionAlex","Momo_Hudson")
+expFolder <- ""
+anonymizedDir<-"dataAnonymized" #where the anonymized data will be exported to
+destinationStudyFolderName = "Momo"
+destinationName = "Momo"
+
+thisExpFolder = file.path(expFoldersPrefix,expFolder)
+if (!dir.exists(thisExpFolder)) {
+  message("Your data folder doesn't exist.")
+}
+#The raw data, both Psychopy files and EDF files, are downloaded from Sharepoint place linked from the MOTyoungOld GoogleDrive folder
+
+#Match up Psychopy files and EDF files
+#There will always be a Psychopy file, but not always an EDF file, so start with Psychopy files
+#to parse out subject name and session number.
+#Then look for matching EDF file. 
+#Lots of one-off intervention for early false starts with naming, plus a separate column for pilot/real participant
+
+thisExpFolderPsychopy = file.path(thisExpFolder,"All Data") #As opposed to EDF folder
+if (!dir.exists(thisExpFolderPsychopy)) {
+  message("Your Psychopy data folder doesn't exist.")
+}
+print(paste0("Finding files in '",thisExpFolderPsychopy,"'"))
+
+#Filename should start with participant's first initial, two-digit subject number, and 
+#   session letter (a,b, or c) or digit (1,2, or 3) ,
+#   e.g. "K31a"
+
+#Create list of subjects from file names
+datafiles <- dir(path=thisExpFolderPsychopy,pattern='.tsv')  #find all data files in this directory
+message("Found ",length(datafiles)," Psychopy data files")
+#remove the "trialHandler.tsv" files from the list. That gets created when you call the function that gets the data in Psychopy in tibble form
+datafiles <- datafiles[  !grepl("trialHandler.tsv$", datafiles)   ]
+#fileSizes <- file.size( file.path(thisExpFolderPsychopy,datafiles) )
+
+datafiles <- data.frame(fname=datafiles)
+#datafiles$size <- fileSizes
+datafiles$comment <- "None" #Create a comment field to preserve notes about weirdness of how the run went
+
+#Remove files that have PRACTICE in their names, PRAC in case someone didn't write the whole word correctly
+#Data about practice sessions is manual in the Google Sheet
+datafiles <- datafiles %>% filter( !str_detect(fname,"PRAC") )
+
+#Determine number of trials in each file, then can consider files that are very short
+nRowsOfTsv <- function(fname) {
+  file_path <- file.path(thisExpFolderPsychopy,fname)  
+  mydf<- readr::read_tsv(file_path, show_col_types=FALSE)
+  nrows<- nrow(mydf)
+  return (nrows)
+}
+datafiles <- datafiles %>% rowwise() %>% mutate( nrows = nRowsOfTsv(fname) )
+
+#REMOVE/HANDLE DYSFUNCTIONAL RUNS
+#S26 has two files with zero rows, Loretta confirmed they should be thrown out rather than being lost data. 
+#datafiles<- rows_delete(datafiles, tibble(fname=c("S26_1_01May2024_11-17.tsv","S26_1_01May2024_11-19.tsv")), by="fname")
+#Also for S26 more trials based on the first session were done at the end because only 1 trialsPerCondition were mistakenly run
+#So Loretta advises throwing out the first session with 40 trials because it was re-done
+#datafiles<- rows_delete(datafiles, tibble(fname=c("S26_1_01May2024_11-21.tsv")), by="fname")
+
+#See if any remaining files have few rows
+almostNoTrials <- datafiles %>% filter( nrows < 10 )
+if ( nrow(almostNoTrials) ) {
+  message("Hey, these datafiles you haven't taken note of have fewer than 10 trials:")
+  print( almostNoTrials$fname )
+}
+
+#Calculate proportion of trials with lots of timingBlips
+#First files had just a single timingBlips column
+#Then I realized that the timingBlips were almost all happening at the very beginning of the trial while the cue was still
+#on which keeps attention on the moving objects or even before any stimuli appeared.
+#So then I programmed new columns numLongFramesAfterFixation	numLongFramesAfterCue
+
+# Define a custom function that returns a tibble of columns to be added onto my datafiles tibble
+calcTimingBlips <- function(fname) {
+  file_path <- file.path(thisExpFolderPsychopy,fname)  
+  mydf<- readr::read_tsv(file_path, show_col_types=FALSE)
+  #Calculate proportion of trials with lots of timing blips
+  if ( !("timingBlips" %in% names(mydf)) ) {
+    message('Hey, was expecting a timingBlips column but it is not in :',file_path)
+  }
+  pTrialsLotsTimingBlips <- sum(mydf$timingBlips>5) / nrow(mydf)
+  #If has additional columns for blips not in the very beginning of trial, calculate proportion of each of those
+  pTrialsBlipsAfterFixatn <- NaN
+  #message('Summarising timingBlips for',file_path)
+  if ("numLongFramesAfterFixation" %in% names(mydf)) {
+    pTrialsBlipsAfterFixatn <- sum(mydf$numLongFramesAfterFixation>0) / nrow(mydf)
+  }
+  pTrialsLongFramesAfterCue <- NaN
+  if ("numLongFramesAfterCue" %in% names(mydf)) {
+    pTrialsLongFramesAfterCue <- sum( mydf$numLongFramesAfterCue>0 ) / nrow(mydf)
+  }
+
+  #create columns in tibble form so can be added onto the df
+  timingStuff <- tibble( pTrialsLotsTimingBlips, pTrialsBlipsAfterFixatn, pTrialsLongFramesAfterCue )
+  return(timingStuff)
+}
+
+#Send all datafiles to the timingBlips analysis function to create summary columns
+datafiles<- datafiles %>% rowwise() %>% 
+                mutate( timingStuff = list(calcTimingBlips(fname)) ) %>%
+                unnest_wider( timingStuff ) #unpack list of different timingBlip metrics
+
+#Plenty of trials with a bunch of timingBlips
+#ggplot(datafiles,aes(x=pTrialsLotsTimingBlips)) + geom_histogram(binwidth=.004) +xlim(-.1,1)
+#But most of them are at very beginning of trial so should have separate column to report only later timingBlips
+
+#Looking at this on 9 Jul, zero timingBlips after fixation! which suggests that's also true for
+#earlier data runs before I programmed this facility.
+#ggplot(datafiles,aes(x=pTrialsBlipsAfterFixatn)) + geom_histogram(binwidth=.004) +xlim(-.1,1)
+#ggplot(datafiles,aes(x=pTrialsLongFramesAfterCue)) + geom_histogram(binwidth=.004) +xlim(-.1,1)
+#table(datafiles$pTrialsBlipsAfterFixatn)
+
+criterionProportnNumTimingBlipsForThrowingOutTrial = .02 
+
+if (any(datafiles$pTrialsLongFramesAfterCue > criterionProportnNumTimingBlipsForThrowingOutTrial, na.rm=T)) {
+  message('Some files actually had trials with more than ',criterionProportnNumTimingBlipsForThrowingOutTrial,
+          ' timing blips after the cue! You can delete those after this file, when you analyze the pre-processed data using the analysis.Rproj.')
+}
+
+
+####################################################
+#MATCHING UP PSYCHOPY DATAFILES WITH EDF FILES
+#Get ready to match up Psychopy datafiles with EDF files
+
+#Parse out the subject ID and session number
+#Validate that they all start with a letter followed by two numbers (the subject ID)
+library(stringr)
+grepForLetterFollowedByTwoDigits <- "[A-Za-z]\\d{2}"
+validEachFname<- str_detect(datafiles$fname, grepForLetterFollowedByTwoDigits)
+datafiles$validEachFname <- validEachFname
+if ( length( which(!(datafiles$validEachFname)) ) ) {
+  message("The following files are not valid in that they don't start with letter and two digits:")
+  datafiles$fname[ !(datafiles$validEachFname) ]
+}
+datafiles$validEachFname <- NULL #Delete because don't need this column anymore
+
+#Take first 5 characters again to get IDsession
+datafiles$IDsession<- substr(datafiles$fname,1,5)
+
+#reorder columns for convenience of visual inspection
+datafiles<- datafiles %>% relocate(IDsession, .after=fname)
+
+#For those that have an underscore as 4th character (all of Momo's), delete the underscore
+underscoresInsteadOfSession <- datafiles %>% filter( str_sub(IDsession,4,4)=="_" )
+#View(underscoresInsteadOfSession) #Visually inspect to make sure not too weird
+#All ok based on inspection 10 Jul, so delete the underscore to make them like the others
+#How to delete only the first underscore?
+datafiles<- datafiles %>% mutate(IDsession = 
+                       ifelse(str_sub(IDsession,4,4)=="_", #if 4th character is underscore
+                              gsub("_", "", fname), #replace with filename with underscore deleted
+                              IDsession) )
+#Because ones that had underscores will now have full filename, take first 4 characters again of all to get IDsession 
+datafiles$IDsession<- substr(datafiles$IDsession,1,4)
+
+#Parse out the ID, as opposed to the session number
+datafiles$ID <- substr(datafiles$IDsession,1,3)
+datafiles$IDnum <- substr(datafiles$ID,2,3)
+
+#Parse out the session number
+datafiles$session <- substr(datafiles$IDsession,4,4)
+
+#To match to the EDF files, they will
+#The EDF files have names like M471.EDF, M472.EDF, M473.EDF, P23a.EDF, P23b.EDF
+#What I'll do is for each Psychopy datafile, I'll locate the corresponding EDF file and store its name,
+# or else note that one doesn't exist
+
+datafiles$IDvalid <- str_detect(datafiles$ID,grepForLetterFollowedByTwoDigits)
+
+if (any(datafiles$IDvalid==FALSE)) {
+  cat("Problem! These files have the wrong format as the subject ID is not an upper-case letter followed by two digits:")
+  cat( datafiles %>% dplyr::filter(IDvalid==FALSE) )
+}
+
+#Match EDF files to behavioral files
+####################################
+#Get a list of the EDF files
+thisExpFolderEDF = file.path(thisExpFolder,"AllEdfData") #As opposed to Psychopy data folder
+EDFfiles <- dir(path=thisExpFolderEDF,pattern='.EDF')  #find all EDF files in this directory
+message("Found ",length(EDFfiles)," EDF files.")
+EDFfiles<- data.frame(fname=EDFfiles)
+
+#Do some validation of the EDF filenames
+#Filename should start with participant's first initial, two-digit subject number, and 
+#     session (4 characters in total), followed by ".EDF"
+
+#Ignore all those that have only 3 characters
+
+#Parse out the subject ID and session number
+#Validate that they all start with a letter followed by two numbers (the subject ID)
+grepForLetterFollowedByTwoDigits <- "[A-Za-z]\\d{2}"
+first4char<- substr(EDFfiles$fname,1,4)
+validEachFname<- str_detect(first4char, grepForLetterFollowedByTwoDigits)
+notValidEDFfileNames<- EDFfiles$fname[ !(validEachFname) ]
+knownDegenerateEDFfiles<- c("")
+#remove the known degenerate ones that I already double-checked with Loretta and Josh
+notValidEDFfileNames<- setdiff(notValidEDFfileNames,knownDegenerateEDFfiles)
+if ( length( notValidEDFfileNames) )  {
+  message("The following files are not valid in that they don't start with a letter and two digits:")
+  notValidEDFfileNames
+}
+
+EDFfiles<- EDFfiles %>% separate(fname, c("name", "suffix")) #based on "."
+
+#Check for files with no session letter/digit. This happened back when we didnt include a session
+# number, and the subsequent EDF files for a session would overwrite previous sessions if no one
+# got them off the computer first.
+grepForValidNameButNoSessionID <- "[A-Za-z][0-9][0-9]$"
+noSessionID <- str_detect(EDFfiles$name, grepForValidNameButNoSessionID)
+if ( any(noSessionID) ) {
+  message("The following EDF filenames are not valid in that there is no session letter or digit (4th character is not a session letter/digit), which often happened back when we didnt include a session number, and the subsequent EDF files for a session would overwrite previous sessions if no one got them off the computer first.:")
+  cat(EDFfiles$name[ noSessionID ]); cat("\n")
+}
+
+grepForValidNameButNoSessionID <- "[A-Za-z][0-9][0-9]$"
+noSessionID <- str_detect(EDFfiles$name, grepForValidNameButNoSessionID)
+EDFfiles$noSessionID <- noSessionID
+knownEDFfilesWithoutSession<- c() #Fill this in once decide which ones not to care about
+noSessionID_EDFfiles<- EDFfiles$name[ noSessionID ]
+noSessionID_EDFfiles<- setdiff(noSessionID_EDFfiles, knownEDFfilesWithoutSession)
+if ( length( noSessionID_EDFfiles ) ) {
+  message("The following EDF filenames are not valid in that there is no session letter or digit (4th character is not a session letter/digit), which often happened back when we didnt include a session number, and the subsequent EDF files for a session would overwrite previous sessions if no one got them off the computer first.:")
+  cat(noSessionID_EDFfiles); cat("\n")
+}
+
+EDFfiles$session <- substr(EDFfiles$name,4,4)
+
+#Validate that it is a session number/letter, e.g. "a" or "1", of those that have one
+knownBadSessionNums<- c("")
+
+grepForDigitOrLowerCaseLetter <- "[0-9a-z]"
+validSession<- str_detect(EDFfiles$session, grepForDigitOrLowerCaseLetter)
+hasSessionIDbutInvalid <- which(!(noSessionID) & !validSession)
+badSessionNums<- EDFfiles$name[ hasSessionIDbutInvalid ]
+
+unknownBadSessionNums <- setdiff(badSessionNums,knownBadSessionNums)
+if ( length( unknownBadSessionNums  ) ) {
+  message("The following EDF filenames are not valid in that the session is not a letter or digit:")
+  cat(unknownBadSessionNums)
+}
+
+#Match eyetracking (EDF) files to psychopy datafiles
+
+#Assign closest match to corresponding behavioral file
+#Visually inspect, and then deal case-by-case with anomalies
+EDFfiles$IDnum <- substr(EDFfiles$name,2,3)
+EDFfiles <- EDFfiles %>% arrange(IDnum)
+
+#Join with datafiles dataframe by combination of ID and session columns
+#But first rename EDFfiles columns so clear it refers to the EDF files
+EDFfiles<- EDFfiles %>% rename(EDF_session = session, 
+                               EDF_IDnum = IDnum, 
+                               EDF_suffix = suffix,
+                               EDF_name = name)
+
+
+#there are two files for C53b, “C53_b_05Jun2024_14-05.tsv” and “C53_b_05Jun2024_14-35.tsv”, 
+#Josh says the later one is the third session, so change its session to c
+#datafiles<- datafiles %>% 
+#  mutate(session = ifelse(str_starts(fname,"C53_b_05Jun2024_14-35.tsv"),
+#                          "c", session) )
+
+#See how many behavioral files don't seem to have a match in the EDFfiles tibble
+#anti_join returns all rows from the first tibble where there are matching values in the second tibble
+noMatchingEDFfile<- 
+  anti_join(datafiles, EDFfiles, by = c("IDnum" = "EDF_IDnum", "session" = "EDF_session"))
+noMatchingEDFfile<- noMatchingEDFfile %>% arrange(IDnum)
+
+numSs<- length( unique(datafiles$IDnum) )
+numSsWithoutMatchingEDFfile<- length( unique(noMatchingEDFfile$IDnum) )
+message( paste(numSs,"Ss total, of which",
+               numSsWithoutMatchingEDFfile,"do not have a matching EDF file with a session number."))
+
+#Add a column to datafiles indicating whether there is a match
+#Can do that with the noMatchingEDFfile by reducing it to the ID and session column and then joining
+noMatchingEDF <- noMatchingEDFfile %>% select(IDnum,session) %>% arrange(IDnum)
+noMatchingEDF$EDFmatchExists <- FALSE
+joined <- left_join(datafiles, noMatchingEDF, 
+                            by = c("IDnum", "session"))
+
+#Now match the matches (as opposed to the non-matches, added above), so that have record of the EDF filename
+joinedWithEDF<- left_join(joined, EDFfiles, 
+                          by = c("IDnum" = "EDF_IDnum", "session" = "EDF_session"))
+
+#A weird consequence of how I did this is that all the rows that *do* have a match are NA for EDFmatchExists,
+# need to change that to TRUE
+joined <- joinedWithEDF %>% mutate(EDFmatchExists = replace_na(EDFmatchExists,TRUE))
+#double-check the result is consistent with the count I did above
+numSsNoMatchingEDFfile<- nrow( unique( filter(joined,EDFmatchExists==FALSE) %>% select(IDnum) ) )
+message( paste( length( unique(joined$IDnum) ),"Ss total, of which",
+                numSsNoMatchingEDFfile,"do not have a matching EDF file with a session number."))
+
+message( paste(nrow(joined),"files total, of which",
+               summarize(joined, trues=sum(EDFmatchExists))$trues,
+               "have a matching EDF file with a session number."))
+#For the EDF files that don't have a session number, could try to figure out which session they
+#correspond to by looking at their date/time
+
+#Do I need to do any matching with sessions? 
+#Maybe the only thing to do is create a sessionNum column that assigns 1,2,3 to the a,b,cs
+
+#Create a sessionNum column that assigns 1,2,3 to the a,b,cs
+#https://stackoverflow.com/questions/78802310/why-does-this-create-an-nas-introduced-by-coercion-warning?noredirect=1#comment138937096_78802310
+joined<- joined %>% rowwise() %>%
+  mutate(sessionNum = case_when(
+    tolower(session) == "a" ~ 1,
+    tolower(session) == "b" ~ 2,
+    tolower(session) == "c" ~ 3,
+    tolower(session) == "1" ~ 1,
+    tolower(session) == "2" ~ 2,
+    tolower(session) == "3" ~ 3,
+    TRUE ~ -999  
+  ))
+
+#there are two files for C53_b, “C53_b_05Jun2024_14-05.tsv” and “C53_b_05Jun2024_14-35.tsv”, 
+#Josh says the later one is the third session
+#I guess I need to take care of that below when I create the anonymized files
+
+#Next, save data to anonymised data folder and only then do eyetracking filtering?
+#Ideally would strip all date and time info from the anonymised data
+#That would mean re-saving each individual datafile as  IDnum + sessionNum.tsv and the EDF file
+
+#EDF file privacy issue #####################################
+#The preamble variable of the EDF file has exact date and time, so to anonymize should strip that out
+#Could read each EDF file with eyelinkReader and then save all the variables inside it into an R data file
+
+#In the meantime, could save the behavioral datafiles and then do the EDF file analyses in this private folder 
+#For each row of joined, save that fname as IDnum_sessionNum.
+
+#Assuming this script is being run from "dataPreprocess" subdirectory, so need to go one level up,
+#then down into anonymized directory
+destinationDir <- file.path("..",anonymizedDir,destinationStudyFolderName)
+if ( !dir.exists(destinationDir) ) {
+  message( paste(destinationDir," destination directory does not exist!") )
+}
+
+#Read in datafiles #########################################
+#In previous projects, I usually read all the data into tibbles and then copied it over.
+#This involves handling that later files have different numbers of columns because I added more timing variables
+
+#Get the two kinds of column specification,for the early files with only timingBlips and the later with more columns
+# to check against each file as it comes in
+earlyFileWithoutSessionColumn<- "a03_1_26Jul2024_14-59.tsv"
+earlyFileWithSessionColumn<- "j02_3_24Jul2024_17-58.tsv"
+lateFile<- "a03_1_26Jul2024_14-59.tsv"
+
+columns_spec_early_file_without_session <- readr::spec_table(   file.path(thisExpFolderPsychopy,earlyFileWithoutSessionColumn)     )
+columns_spec_early_file_with_session <- readr::spec_table(   file.path(thisExpFolderPsychopy,earlyFileWithSessionColumn)     )
+columns_spec_late_file <- readr::spec_table(   file.path(thisExpFolderPsychopy,lateFile)     )
+differences <- all.equal(columns_spec_early_file_without_session, columns_spec_early_file_with_session)
+
+#Debug why one with comment ends up with just 53 rows
+#thisRow<- joined %>% filter(fname=="M321_1_10May2024_13-43.tsv")
+#Problem seems to be that the comment has a newline in it, which of course screws things up.
+
+#Read all the behavioral files in and aggregate them into one massive tibble
+for (i in 1:nrow(joined)) {
+  thisRow <- joined[i,]
+  thisFile<- file.path(thisExpFolderPsychopy,thisRow$fname)
+  
+  rawDataLoad=tryCatch( 
+    readr::read_tsv(thisFile, show_col_types = FALSE),  #suppress the column specification output printout
+#    readr::read_table(thisFile, show_col_types = FALSE),  #suppress the column specification output printout
+      error=function(e) { 
+        stop( paste0("ERROR reading the file ",fname," :",e) )
+      } 
+  )
+  rawDataThis <- rawDataLoad
+  
+  #Validate columns in the file, that they're as expected
+  #Should be one of 2 possible column specs
+  cols_spec<- readr::spec_table( thisFile  )
+  
+  isEarlyFileWithoutSession<- identical(cols_spec, columns_spec_early_file_without_session)
+  isEarlyFile<- identical(cols_spec, columns_spec_early_file_with_session)
+  isLaterFile<- identical(cols_spec, columns_spec_late_file)
+  
+  if (!isEarlyFileWithoutSession && !isEarlyFile && !isLaterFile) {
+    stop( paste0("File,",thisFile," is not in any of the three formats that I know about") )
+  }
+
+  if (!("session" %in% colnames(rawDataThis))) {
+    rawDataThis$session<- NA
+  } 
+  if (!("numLongFramesAfterFixation" %in% colnames(rawDataThis))) {
+    rawDataThis$numLongFramesAfterFixation<- NA
+  } 
+  if (!("numLongFramesAfterCue" %in% colnames(rawDataThis))) {
+    rawDataThis$numLongFramesAfterCue<- NA
+  } 
+  if (!("fixatnPeriodFrames" %in% colnames(rawDataThis))) {
+    rawDataThis$fixatnPeriodFrames<- NA
+  } 
+
+  #From the information I added during pre-parsing of the files list, add those columns
+  #Such as the subject ID and session to each dataframe as go through it
+  #IDnum and sessionNum
+  rawDataThis$IDnum <- thisRow$IDnum
+  rawDataThis$sessionNum <- thisRow$sessionNum
+  rawDataThis$comment <- thisRow$comment
+  rawDataThis$pTrialsLotsTimingBlips <- thisRow$pTrialsLotsTimingBlips
+  rawDataThis$pTrialsBlipsAfterFixatn <- thisRow$pTrialsBlipsAfterFixatn
+  rawDataThis$pTrialsLongFramesAfterCue <- thisRow$pTrialsLongFramesAfterCue
+  rawDataThis$EDFmatchExists <- thisRow$EDFmatchExists
+  
+  #Delete subject because it contains their first initial
+  rawDataThis$subject <- NULL
+
+  removeFirstTrialIfOdd = FALSE #This was added because in previous programs, somehow there was an odd trial some of the time
+  if (nrow(rawDataThis) %% 2 ==1) {
+    msg=paste0(" Odd number of trials (",nrow(rawDataThis),"); was session incomplete, or extra trial at end?")  
+    if (removeFirstTrialIfOdd) {
+      rawDataThis <- subset(rawDataThis, !trialnum %in% c(0))
+      cat("\tRemoved first trial- assuming it's a repeat")
+    }
+  }
+  
+  #If it's the first file of the first subject, start the big tibble
+  if (i==1) { #first file of the first subject
+    rawData<- rawDataThis
+  } else {  #not the first file, so combine it with previously-loaded data
+    prevColNames<- colnames(rawData)
+    newCols <- setdiff( colnames(rawDataThis),prevColNames )
+    #There should be no newCols thanks to my checking the format above
+    oldColsNotInNew <- setdiff( prevColNames,colnames(rawDataThis) )
+    if (length(newCols) >0) {
+      message( paste("newCols in",thisRow$fname,"and they are:") )
+      print( paste(newCols,collapse=','))
+      for (n in 1:length(newCols)) {#add newCol to old data.frame with dummy value
+        newCol = newCols[n]
+        rawData[,newCol] <- NA 
+        #if (is.numeric(rawDataThis[,newCol]))   #This seems too risky, might forget have -999 values
+        #  rawData[,newCol] <- -999 #dummy value
+      }
+    }
+    if (length(oldColsNotInNew) >0)
+      for (n in 1:length(oldColsNotInNew)) { #add old col to new data.frame that doesn't have it
+        if (n==1) {
+          message( paste("Old columns not in this new file",thisRow$fname,"are:") )
+          print( paste(oldColsNotInNew,collapse=',') )
+        }
+        oldCol = oldColsNotInNew[n]
+        rawDataThis[,oldCol]<- NA #dummy value
+        #if (is.numeric(rawData[,oldCol]))  #seems too risky- might forget it is -999
+        #  rawDataThis[,oldCol] <- -999 #dummy value
+      }
+    #Try to merge new data file with already-loaded
+    colnamesNew <- colnames(rawDataThis)
+    colnamesOld <- colnames(rawData)
+    #colnamesNewMsg <- paste(colnamesNew,collapse=",")
+    #colnamesOldMsg <- paste(colnamesOld,collapse=",")
+    #writeLines( paste('colnamesNew=',colnamesNewMsg,'\n colnamesOld=', colnamesOldMsg))
+    if ( length(setdiff(colnamesNew,colnamesOld)) >0 )
+      writeLines( paste('New columns not in old are ', setdiff(colnamesNew,colnamesOld)) )
+    tryCatch( rawData<-rbind(rawData,rawDataThis), #if fail to bind new with old,
+              error=function(e) { #Give feedback about how the error happened
+                cat(paste0("Tried to merge but error:",e))
+                colnamesNewFile <- colnames(rawDataThis)
+                colnamesOldFiles <- colnames(rawData)
+                #colnamesNewFileMsg <- paste(colnamesNewFile,collapse=",")
+                #colnamesOldFilesMsg <- paste(colnamesOldFiles,collapse=",")
+                #writeLines( paste('colnamesNew=',colnamesNewMsg,'\n colnamesOld=', colnamesOldMsg))
+                #c( 'New cols: ', setdiff(colnamesNewFile,colnamesOldFiles) )
+                newCols <- setdiff(colnamesNewFile,colnamesOld)
+                oldColsNotInNew<- setdiff(colnamesOldFiles,colnamesNew)
+                if (length(newCols)>0) {
+                  writeLines( paste('New cols not in old: ', paste(newCols,collapse=",") ) ) 
+                }
+                writeLines( paste('Old cols not in new file: ', paste(oldColsNotInNew,collapse=",") ) )        
+                stop(paste0("ERROR merging, error reported as ",e))
+              } 
+    )
+} 
+}
+
+numSs<- length( unique(rawData$IDnum) )
+numSessions <- n_groups(  rawData %>% group_by(IDnum,session)  
+                         )
+perSubjSession<- rawData %>%
+  group_by(IDnum,session) %>%
+  filter(row_number()==1) %>%
+  data.frame() %>%    #this is to prevent a adding grouping variables warning https://stackoverflow.com/a/51265245/302378
+  select(EDFmatchExists) 
+numSsWithoutMatchingEDFfile<- sum( perSubjSession$EDFmatchExists ==FALSE )
+message( paste(numSs,"Ss total, and",numSessions,"sessions total, of which",
+               numSsWithoutMatchingEDFfile,"do not have a matching EDF file with a session number."))
+
+#If staircases work, average correct should be 0.794 in each condition.
+avgCorrOverall<- rawData |> group_by(IDnum) |> summarise(correct=mean(orderCorrect==3),n=n())
+pCorrPlot<- ggplot(avgCorrOverall,aes(x=IDnum,y=correct)) + geom_point()
+show(pCorrPlot)
+
+#Saved anonymised data for loading by doAllAnalyses.R
+destination_fname<- file.path(destinationDir,destinationName)
+#save in tsv format. Only thing that's sometimes screwed this up is if comment has a newline in it
+readr::write_tsv(rawData, file = paste0(destination_fname,".tsv"))
+message( paste("Anonymised (first initial, date and time removed) data aggregated into single file and saved to",destination_fname) )
+
+#Also save all the information about the files in joined,
+# save everything except the filename, because it has the date/time
+anonymisedMatchingOfDataAndEDF<- joined
+anonymisedMatchingOfDataAndEDF$fname <- NULL
+anonymisedMatchingOfDataAndEDF$IDsession <- NULL
+anonymisedMatchingOfDataAndEDF$ID <- NULL
+destination_fname = paste0(destination_fname,"_files_guide.tsv")
+write_tsv(anonymisedMatchingOfDataAndEDF, file = destination_fname)
+
+#Copy all the EDF files over?
+
+#To get rid of first initial from EDF files, would have to save them with a new name
+#, simply with the first initial stripped
