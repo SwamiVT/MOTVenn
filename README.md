@@ -1,8 +1,15 @@
-Multiple object tracking experiment
+Multiple Object Tracking Intersecting Paradigm Experiment
 ==============
-This program is super-complicated, legacy of many different papers using tracking. I don't recommend you use it without my guidance. My other repositories, such as attentional-blink, are more user-friendly.
+This program is forked from Alex Holcombe's MOTCircularClean with additions to make it work with newer Psychopy plugins and updates. It has the original experiments but the main draw is the MOTVenn experiments.
 
-In the long term, want to set up exchange of objects among rings. Necessary to conduct an identity-tracking experiment. Can also push harder on speed limit that way.
+Long term experiment goals are 
+- Exchanging objects across different trajectories (Alex's goal)
+	- Might be possible with the intersecting design
+- Add phase in objects over time
+- Add object flashes that mimic certain Hz limits
+
+Everything below this line is the old readme (will update eventually)
+---
 
 ## Analysis of this data outside of this repo
 
