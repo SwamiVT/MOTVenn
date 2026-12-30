@@ -7,16 +7,8 @@
 ### trialDurMin, trackVariableIntervMax
 ##############
 from psychopy import prefs
-prefs.hardware['audioLib'] = ['pygame']
-prefs.hardware['audioLatencyMode'] = 0
-# Set audio device to avoid dynamic device selection crashes
-# Use pygame's default device selection which is more stable
-try:
-    import pygame.mixer
-    # Initialize pygame mixer with default settings to lock in the device early
-    pygame.mixer.init()
-except Exception as e:
-    print(f"Note: Could not pre-initialize pygame mixer - {e}")
+prefs.hardware['audioLib'] = ['sounddevice']
+prefs.hardware['audioDevice'] = 'Speakers (Realtek(R)Audio)'
 from psychopy import sound, monitors, logging, visual, data, core
 import psychopy.gui, psychopy.event, psychopy.info
 from psychopy import plugins
@@ -83,7 +75,7 @@ respTypes=['order']; respType=respTypes[0]
 rng_seed = int(time.time())
 np.random.seed(seed=rng_seed); random.seed(rng_seed)
 
-drawingAsGrating = True;  debugDrawBothAsGratingAndAsBlobs = False
+drawingAsGrating = False;  debugDrawBothAsGratingAndAsBlobs = False
 antialiasGrating = False; #True makes the mask not work perfectly at the center, so have to draw fixation over the center
 gratingTexPix=1024 #If go to 128, cue doesn't overlap well with grating #numpy textures must be a power of 2. So, if numColorsRoundTheRing not divide without remainder into textPix, there will be some rounding so patches will not all be same size
 
